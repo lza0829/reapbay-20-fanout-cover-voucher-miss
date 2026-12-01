@@ -51,7 +51,7 @@ export default function 收尸验() {
       <h2 className="节题">队列无对应僵尸</h2>
       <Table columns={[{ key: "进程号", title: "进程号" }]} rows={多队} empty="无" />
       <h2 className="节题">组广播齐集验算（收尸验算齐集差）</h2>
-      <p className="述">每组按最新广播重算：齐集差 = 名册人数 − 已回执成员数；链尾或位图任一缺失都会让差大于 0。</p>
+      <p className="述">每组按最新广播重算：齐集差 = 名册人数 − 已回执成员数；链尾或位图任一缺失都会让差大于 0。广播徽与券态分格：徽绿须证据齐且覆盖券有效对拍得上。</p>
       <Table
         columns={[
           { key: "组号", title: "组号" },
@@ -71,6 +71,19 @@ export default function 收尸验() {
             className: (r) => (r.证据灯 === "亮" ? "通" : "拒"),
             render: (r) => `${r.证据灯}${r.失败形态 ? `（${r.失败形态}）` : ""}`,
           },
+          {
+            key: "广播徽",
+            title: "广播徽",
+            className: (r) => (r.广播徽 ? "通" : "拒"),
+            render: (r) => (r.广播徽 ? "绿" : "灭"),
+          },
+          {
+            key: "券态",
+            title: "券态",
+            className: (r) => (r.券有无 ? "通" : "拒"),
+            render: (r) => r.券态,
+          },
+          { key: "覆盖指纹", title: "覆盖指纹", render: (r) => r.覆盖指纹 || "—" },
         ]}
         rows={扇?.验算表 || []}
         empty="尚无组广播"

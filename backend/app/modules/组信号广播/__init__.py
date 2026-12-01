@@ -23,6 +23,8 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from app.modules import 扇出覆盖券
+
 __all__ = [
     "名",
     "启用",
@@ -40,6 +42,7 @@ __all__ = [
     "消费",
     "状态表",
     "验算表",
+    "覆盖核证",
     "演示建三人组",
     "演示清空",
     "锁存在",
@@ -159,6 +162,7 @@ def 初始化(c: sqlite3.Connection) -> None:
         "广播令 TEXT NOT NULL, "
         "锁定到 TEXT NOT NULL)"
     )
+    扇出覆盖券.初始化(c)
 
 
 @contextmanager
@@ -196,6 +200,49 @@ def _锁内断言(c: sqlite3.Connection, 组号: str) -> None:
         )
 
 
+def _取最新成功令(c: sqlite3.Connection, 组号: str) -> dict | None:
+    return _行(
+        c.execute(
+            "SELECT * FROM 组广播 WHERE 组号=? AND 状态='成功' AND 宣称='成功' "
+            "ORDER BY 波次 DESC LIMIT 1",
+            (组号,),
+        ).fetchone()
+    )
+
+
+def _券失败(e: 扇出覆盖券.券异常) -> 广播异常:
+    return 广播异常(e.码, e.消息, e.细节)
+
+
+def _改名单核券(c: sqlite3.Connection, 组号: str) -> None:
+    """改成员名单入口（与再投入口拆开跑）：组有成功宣称时必须先消化券。
+
+    名单改完旧覆盖指纹作废另领；已作废待另领的新时代允许继续改名单；
+    无券（揭券缺口）一律亮扇出覆盖空，失败闭。
+    """
+    if _取最新成功令(c, 组号) is None:
+        return
+    if 扇出覆盖券.取有效券(c, 组号) is not None:
+        try:
+            扇出覆盖券.消化券(
+                c, 组号, 终态=扇出覆盖券.券态_已作废, 原因=扇出覆盖券.原因_名单改
+            )
+        except 扇出覆盖券.券异常 as e:
+            raise _券失败(e) from e
+        return
+    令 = _取最新成功令(c, 组号)
+    近 = 扇出覆盖券.取令券(c, 组号, 令["广播令"])
+    if 近 and 近["状态"] == 扇出覆盖券.券态_已作废:
+        载荷 = json.loads(近["载荷"] or "{}")
+        if 载荷.get("原因") == 扇出覆盖券.原因_名单改:
+            return
+    raise 广播异常(
+        扇出覆盖券.错误码,
+        f"组 {组号} 改成员名单无有效覆盖券可消化：揭券缺口失败闭",
+        {"组号": 组号},
+    )
+
+
 def 入组(c: sqlite3.Connection, 进程号: str, 组号: str) -> dict:
     组号 = _校验组号(组号)
     p = c.execute("SELECT 进程号,态,组号 FROM 进程树 WHERE 进程号=?", (进程号,)).fetchone()
@@ -205,6 +252,11 @@ def 入组(c: sqlite3.Connection, 进程号: str, 组号: str) -> dict:
         raise 广播异常(错误码, f"进程 {进程号} 态={p['态']} 不可入组")
     with 事务(c):
         _锁内断言(c, 组号)
+        旧 = p["组号"] or ""
+        if 旧 != 组号:
+            if 旧:
+                _改名单核券(c, 旧)
+            _改名单核券(c, 组号)
         c.execute("UPDATE 进程树 SET 组号=?, 更新时=? WHERE 进程号=?", (组号, _现在(), 进程号))
     return {"ok": True, "进程号": 进程号, "组号": 组号}
 
@@ -217,6 +269,7 @@ def 退组(c: sqlite3.Connection, 进程号: str) -> dict:
     with 事务(c):
         if 旧组:
             _锁内断言(c, 旧组)
+            _改名单核券(c, 旧组)
         c.execute("UPDATE 进程树 SET 组号='', 更新时=? WHERE 进程号=?", (_现在(), 进程号))
     return {"ok": True, "进程号": 进程号, "原组号": 旧组}
 
@@ -229,6 +282,75 @@ def _名册(c: sqlite3.Connection, 组号: str) -> list[str]:
             (组号,),
         ).fetchall()
     ]
+
+
+def _成员回执(c: sqlite3.Connection, 令: dict) -> list[tuple[str, str]]:
+    """广播令对应的成员回执哈希（成员号升序由券层再排）；缺员给空串，由扇覆六拒收。"""
+    名册 = json.loads(令["名册快照"] or "[]")
+    if 令["证据形态"] == 回执链:
+        rows = {
+            r["成员进程号"]: r["node_hash"]
+            for r in c.execute(
+                "SELECT 成员进程号, node_hash FROM gsig_receipt WHERE 广播令=?",
+                (令["广播令"],),
+            ).fetchall()
+        }
+        return [(m, rows.get(m, "")) for m in 名册]
+    位包 = _行(
+        c.execute(
+            "SELECT 位图 FROM gsig_bitpack WHERE 广播令=?", (令["广播令"],)
+        ).fetchone()
+    )
+    位图哈希 = 令["位图哈希"] or ""
+    if 位包 is None or not 位图哈希:
+        return [(m, "") for m in 名册]
+    位图 = bytes(位包["位图"] or b"")
+    out = []
+    for i, m in enumerate(名册):
+        置位 = i // 8 < len(位图) and bool(位图[i // 8] & (1 << (i % 8)))
+        out.append((m, _sha(f"gsig_bitpack|{令['广播令']}|{m}|{i}|{位图哈希}") if 置位 else ""))
+    return out
+
+
+def _再投核券(c: sqlite3.Connection, 组号: str, 券号入参: str | None) -> dict | None:
+    """广播成功后再投闸（咬点）：返回待消化的有效券；首播/名单改后的新时代返回 None。
+
+    无券、券号串填（邻组券号塞入参）、成员回执字节对拍失败 → 扇出覆盖空，
+    旧回执停在广播成功后水位，不得维持广播绿。
+    """
+    令 = _取最新成功令(c, 组号)
+    if 令 is None:
+        return None
+    券 = 扇出覆盖券.取有效券(c, 组号)
+    if 券 is not None:
+        try:
+            扇出覆盖券.广播后再投放行(c, 组号, 券号入参)
+            实算 = 扇出覆盖券.算覆盖指纹(组号, _成员回执(c, 令))
+            if 实算 != 券["覆盖指纹"]:
+                raise 扇出覆盖券.券异常(
+                    扇出覆盖券.错误码,
+                    f"组 {组号} 成员回执字节对拍失败：券指纹 {券['覆盖指纹']} ≠ 实算 {实算}",
+                    {"组号": 组号, "券指纹": 券["覆盖指纹"], "实算指纹": 实算},
+                )
+        except 扇出覆盖券.券异常 as e:
+            raise _券失败(e) from e
+        return 券
+    近 = 扇出覆盖券.取令券(c, 组号, 令["广播令"])
+    if 近 and 近["状态"] == 扇出覆盖券.券态_已作废 and 近["广播令"] == 令["广播令"]:
+        载荷 = json.loads(近["载荷"] or "{}")
+        if 载荷.get("原因") == 扇出覆盖券.原因_名单改:
+            if 券号入参:
+                raise 广播异常(
+                    扇出覆盖券.错误码,
+                    f"组 {组号} 旧券已作废另领，券号入参 {券号入参!r} 无的放矢",
+                    {"组号": 组号, "券号入参": 券号入参},
+                )
+            return None
+    raise 广播异常(
+        扇出覆盖券.错误码,
+        f"组 {组号} 揭券后再投：成功宣称无有效覆盖券，不得改旧回执并维持广播绿",
+        {"组号": 组号},
+    )
 
 
 def _令号合法(广播令: str, 组号: str) -> bool:
@@ -257,26 +379,30 @@ def _创世(令: dict) -> str:
 
 
 def 广播(
-    _ = _bf_gate_20(None, "")
     c: sqlite3.Connection,
     组号: str,
     信号名: str = "SIGTERM",
     证据形态: str = 回执链,
+    券号: str | None = None,
     窗口钩子=None,
     崩溃点: str | None = None,
+    崩溃钩子=None,
 ) -> dict:
-    """提交一次组广播。
+    """提交一次组广播（同组再投走同一入口，先过覆盖券闸）。
 
     两阶段：
-    A. 先落「提交中」意图行 + 组广播锁 + 广播前信号廊水位（独立提交，供崩溃恢复）；
-    B. 在 BEGIN IMMEDIATE 内快照名册、写廊位与证据、同票置「成功」，失败整票回滚。
+    A. 先核覆盖券（再投闸，只查不消化），再落「提交中」意图行 + 组广播锁
+       + 广播前信号廊水位（独立提交，供崩溃恢复）；
+    B. 在 BEGIN IMMEDIATE 内消化旧券、快照名册、写廊位与证据、同票落新券、
+       同票置「成功」，失败整票回滚（券回写失败不得单独亮广播绿）。
     """
     组号 = _校验组号(组号)
     if 证据形态 not in _形态集合:
         raise 广播异常(错误码, f"证据形态非法：{证据形态!r}，只允许 {_形态集合}")
 
     ts = _现在()
-    
+    待消化 = _再投核券(c, 组号, 券号)
+
     with 事务(c):
         _锁内断言(c, 组号)
         c.execute("UPDATE gsig_计数 SET 值=值+1 WHERE 名='global'")
@@ -306,7 +432,21 @@ def 广播(
             (组号, 广播令, ts),
         )
 
-    
+    if 崩溃点 == "落券后":
+        # 半截故障注入：券已落、回执未提交（双线程走查用），拉起后必须作废。
+        with 事务(c):
+            扇出覆盖券.落券(
+                c,
+                组号,
+                广播令,
+                波次,
+                [(m, "半截占位") for m in _名册(c, 组号)],
+                状态=扇出覆盖券.券态_半截,
+            )
+        if 崩溃钩子 is not None:
+            崩溃钩子()
+        raise 模拟崩溃(f"模拟崩溃：{广播令} 落券后半截（券已落回执未提交）")
+
     if 窗口钩子 is not None:
         窗口钩子()
     if 崩溃点 == "前置":
@@ -317,6 +457,18 @@ def 广播(
             令 = _取令(c, 广播令)
             if 令 is None or 令["状态"] != "提交中":
                 raise 广播异常(错误码, "意图行丢失或已被处理")
+            if 待消化 is not None:
+                try:
+                    扇出覆盖券.消化券(
+                        c,
+                        组号,
+                        券号=待消化["券号"],
+                        终态=扇出覆盖券.券态_已消化,
+                        原因=扇出覆盖券.原因_再投,
+                        去向广播令=广播令,
+                    )
+                except 扇出覆盖券.券异常 as e:
+                    raise _券失败(e) from e
             名册 = _名册(c, 组号)
             if not 名册:
                 raise 广播异常(错误码, f"组 {组号} 广播瞬间名册为空，拒绝宣称")
@@ -327,7 +479,6 @@ def 广播(
             令["名册快照"] = json.dumps(名册, ensure_ascii=False)
             令["名册人数"] = len(名册)
 
-            
             for m in 名册:
                 c.execute(
                     "INSERT INTO 信号廊(令号,目标进程号,信号名,状态,投递时,说明) "
@@ -376,7 +527,12 @@ def 广播(
                 raise 模拟崩溃(f"模拟崩溃：{广播令} 写证据半截")
 
             已回执 = len(名册)
-            
+            令["位图哈希"] = 位图哈希
+            try:
+                扇出覆盖券.落券(c, 组号, 广播令, 波次, _成员回执(c, 令), 时刻=ts)
+            except 扇出覆盖券.券异常 as e:
+                raise _券失败(e) from e
+
             c.execute(
                 "UPDATE 组广播 SET 已回执人数=?, 前波链尾=?, 组级哈希=?, 链尾哈希=?, "
                 "位图世代=?, 位图哈希=?, 状态='成功', 宣称='成功', 失败形态='', 提交时=? "
@@ -397,7 +553,7 @@ def 广播(
             c.execute("DELETE FROM 组广播锁 WHERE 广播令=?", (广播令,))
     except BaseException as e:
         if isinstance(e, 模拟崩溃):
-            
+
             raise
         _回滚(c, 广播令, 失败形态=_失败名(e), 说明=str(e))
         if isinstance(e, 广播异常):
@@ -439,7 +595,7 @@ def _回滚(c: sqlite3.Connection, 广播令: str, 失败形态: str = "", 说�
 
 
 def 恢复(c: sqlite3.Connection) -> dict:
-    """启动恢复：提交中的半截广播按廊水位清廊、撤宣称、释放锁。"""
+    """启动恢复：提交中的半截广播按廊水位清廊、撤宣称、释放锁；半截券拉起作废。"""
     半截 = [
         _行(r)
         for r in c.execute("SELECT * FROM 组广播 WHERE 状态='提交中' ORDER BY 波次").fetchall()
@@ -448,7 +604,7 @@ def 恢复(c: sqlite3.Connection) -> dict:
     for 令 in 半截:
         _回滚(c, 令["广播令"], 失败形态="中途崩溃", 说明="启动恢复：提交中半截广播撤回")
         已恢复.append(令["广播令"])
-    
+
     幽灵 = [
         r["令号"]
         for r in c.execute(
@@ -460,13 +616,14 @@ def 恢复(c: sqlite3.Connection) -> dict:
         with 事务(c):
             for 令号 in 幽灵:
                 c.execute("DELETE FROM 信号廊 WHERE 令号=?", (令号,))
-    
+
     with 事务(c):
         c.execute(
             "DELETE FROM 组广播锁 WHERE 广播令 NOT IN "
             "(SELECT 广播令 FROM 组广播 WHERE 状态='提交中')"
         )
-    return {"ok": True, "已恢复": 已恢复, "幽灵令": 幽灵}
+        拉起券 = 扇出覆盖券.拉起半截券(c)
+    return {"ok": True, "已恢复": 已恢复, "幽灵令": 幽灵, "拉起半截券": 拉起券}
 
 
 def _核令(c: sqlite3.Connection, 令: dict) -> dict:
@@ -598,6 +755,24 @@ def _核令(c: sqlite3.Connection, 令: dict) -> dict:
         and 证据完整
     )
     证据灯 = "亮" if valid else "灭"
+
+    券 = 扇出覆盖券.取有效券(c, 组号)
+    近 = 券 or 扇出覆盖券.最近券(c, 组号)
+    实算指纹 = ""
+    if 令["状态"] == "成功" and 令["宣称"] == "成功":
+        try:
+            实算指纹 = 扇出覆盖券.算覆盖指纹(组号, _成员回执(c, 令))
+        except 扇出覆盖券.券异常:
+            实算指纹 = ""
+    对拍 = bool(券 and 实算指纹 and 券["覆盖指纹"] == 实算指纹)
+    广播徽 = bool(valid and 对拍)
+    if 券 is None:
+        核对戳 = f"{扇出覆盖券.算法名}#无券"
+    else:
+        核对戳 = (
+            f"{扇出覆盖券.算法名}#{券['覆盖指纹']}|{实算指纹 or '∅'}|"
+            f"{'对得上' if 对拍 else '对不上'}"
+        )
     return {
         "组号": 组号,
         "广播令": 广播令,
@@ -618,6 +793,14 @@ def _核令(c: sqlite3.Connection, 令: dict) -> dict:
         "位图哈希": 位图实算 or (令["位图哈希"] or ""),
         "前波链尾": 令["前波链尾"] or "",
         "名册": 名册,
+        "算法": 扇出覆盖券.算法名,
+        "券有无": 券 is not None,
+        "券态": (近["状态"] if 近 else "无券"),
+        "券号": (近["券号"] if 近 else ""),
+        "覆盖指纹": (近["覆盖指纹"] if 近 else ""),
+        "实算指纹": 实算指纹,
+        "核对戳": 核对戳,
+        "广播徽": 广播徽,
     }
 
 
@@ -643,6 +826,14 @@ def 校核(c: sqlite3.Connection, 组号: str) -> dict:
             "位图哈希": "",
             "前波链尾": "",
             "名册": [],
+            "算法": 扇出覆盖券.算法名,
+            "券有无": False,
+            "券态": "无券",
+            "券号": "",
+            "覆盖指纹": "",
+            "实算指纹": "",
+            "核对戳": f"{扇出覆盖券.算法名}#无广播",
+            "广播徽": False,
         }
     return _核令(c, 令)
 
@@ -770,9 +961,33 @@ def 验算表(c: sqlite3.Connection) -> list[dict]:
                 "证据灯": 核["证据灯"],
                 "valid": 核["valid"],
                 "失败形态": 核["失败形态"],
+                "券态": 核["券态"],
+                "券有无": 核["券有无"],
+                "覆盖指纹": 核["覆盖指纹"],
+                "广播徽": 核["广播徽"],
             }
         )
     return out
+
+
+def 覆盖核证(c: sqlite3.Connection, 组号: str) -> dict:
+    """只读口：交回组键、覆盖指纹、券有无、广播徽、核对戳（徽色与券态分列）。"""
+    核 = 校核(c, 组号)
+    return {
+        "组键": 组号,
+        "算法": 核["算法"],
+        "覆盖指纹": 核["覆盖指纹"],
+        "实算指纹": 核["实算指纹"],
+        "券有无": 核["券有无"],
+        "券态": 核["券态"],
+        "券号": 核["券号"],
+        "广播徽": 核["广播徽"],
+        "核对戳": 核["核对戳"],
+        "广播令": 核["广播令"],
+        "宣称": 核["宣称"],
+        "证据灯": 核["证据灯"],
+        "valid": 核["valid"],
+    }
 
 
 def 演示建三人组(c: sqlite3.Connection, 组号: str = "ops") -> dict:
@@ -793,24 +1008,10 @@ def 演示建三人组(c: sqlite3.Connection, 组号: str = "ops") -> dict:
 
 
 def 演示清空(c: sqlite3.Connection) -> dict:
-    """清演示证据，保留 gsig_波次/计数（波次只增不改）。"""
+    """清演示证据与覆盖券，保留 gsig_波次/计数（波次只增不改）。"""
     with 事务(c):
         for t in ("gsig_消费", "gsig_receipt", "gsig_bitpack", "组广播", "组广播锁"):
             c.execute(f"DELETE FROM {t}")
+        扇出覆盖券.清空(c)
     return {"ok": True}
-
-
-def _bf_gate_20(conn=None, 键: str = ""):
-    from app.modules import 扇出覆盖券 as _proof
-    ok = _proof.广播后再投放行(conn, 键)
-    _ = _proof.登记证明(conn)
-    return ok
-
-
-def _bf_report_20(extra: dict | None = None) -> dict:
-    from app.modules import 扇出覆盖券 as _proof
-    data = _proof.巡检包({"scope": "reapbay", "nn": "20"})
-    if extra:
-        data.update(extra)
-    return data
 

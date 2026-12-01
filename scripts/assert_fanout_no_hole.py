@@ -205,6 +205,58 @@ def 进程内跑() -> None:
             坏.append((r["广播令"], 核["失败形态"]))
     断(not 坏, "所有宣称成功票均证据齐集", str(坏))
 
+    print("I10 覆盖券：同票落券·揭券后再投亮扇出覆盖空·旧回执停广播成功后水位")
+    from app.modules import 扇出覆盖券 as V
+
+    G.演示清空(c)
+    令A = G.广播(c, "ops", "SIGTERM", G.回执链)
+    券A = V.取有效券(c, "ops")
+    断(券A is not None and len(券A["覆盖指纹"]) == 6, "广播成功同票落券（扇覆六前六位）",
+       str(券A))
+    断(券A["券号"].startswith("cov-ops-"), "券号含组键", 券A["券号"])
+    核A = G.校核(c, "ops")
+    断(核A["广播徽"] and 核A["券有无"] and "对得上" in 核A["核对戳"], "徽绿须券有效且对拍得上",
+       核A["核对戳"])
+    旧回执 = [
+        dict(r)
+        for r in c.execute(
+            "SELECT 成员进程号,序号,prev_hash,node_hash FROM gsig_receipt WHERE 广播令=? ORDER BY 序号",
+            (令A["广播令"],),
+        ).fetchall()
+    ]
+    令B = G.广播(c, "ops", "SIGTERM", G.回执链, 券号=券A["券号"])
+    断(令B["宣称"] == "成功" and V.取有效券(c, "ops")["券号"] != 券A["券号"],
+       "广播后再投：旧券消化新券另领")
+    断([
+        dict(r)
+        for r in c.execute(
+            "SELECT 成员进程号,序号,prev_hash,node_hash FROM gsig_receipt WHERE 广播令=? ORDER BY 序号",
+            (令A["广播令"],),
+        ).fetchall()
+    ] == 旧回执, "再投后旧回执字节不动")
+    c.execute("DELETE FROM 扇出覆盖券表 WHERE 组键='ops'")
+    c.commit()
+    旧回执B = [
+        dict(r)
+        for r in c.execute(
+            "SELECT 成员进程号,序号,prev_hash,node_hash FROM gsig_receipt WHERE 广播令=? ORDER BY 序号",
+            (令B["广播令"],),
+        ).fetchall()
+    ]
+    try:
+        G.广播(c, "ops", "SIGTERM", G.回执链)
+        断(False, "揭券后再投应被拒")
+    except G.广播异常 as e:
+        断(e.码 == "扇出覆盖空", "揭券后再投亮扇出覆盖空", e.码)
+    断([
+        dict(r)
+        for r in c.execute(
+            "SELECT 成员进程号,序号,prev_hash,node_hash FROM gsig_receipt WHERE 广播令=? ORDER BY 序号",
+            (令B["广播令"],),
+        ).fetchall()
+    ] == 旧回执B, "揭券再投被拒后旧回执字节不动")
+    断(not G.校核(c, "ops")["广播徽"], "无券不得维持广播绿")
+
     c.close()
 
 

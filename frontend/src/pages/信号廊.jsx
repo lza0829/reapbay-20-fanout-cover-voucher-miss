@@ -4,9 +4,13 @@ import Table from "../Table.jsx";
 
 export default function 信号廊() {
   const [rows, setRows] = useState([]);
+  const [券, set券] = useState([]);
   const [pid, setPid] = useState("10");
   const [err, setErr] = useState("");
-  const reload = () => 取("/信号廊").then(setRows).catch((e) => setErr(String(e.message || e)));
+  const reload = () => {
+    取("/信号廊").then(setRows).catch((e) => setErr(String(e.message || e)));
+    取("/核证/扇出覆盖").then((d) => set券(d.证明 || [])).catch(() => {});
+  };
   useEffect(() => {
     reload();
   }, []);
@@ -43,6 +47,24 @@ export default function 信号廊() {
           { key: "说明", title: "说明", render: (r) => r.说明 || "—" },
         ]}
         rows={rows}
+      />
+      <h2 className="节题">覆盖券（扇覆六）</h2>
+      <p className="述">组广播成功同票落券；再投与改名单先消化券，券态分列如下。</p>
+      <Table
+        columns={[
+          { key: "组键", title: "组键" },
+          { key: "券号", title: "券号" },
+          {
+            key: "状态",
+            title: "券态",
+            className: (r) => (r.状态 === "有效" ? "通" : "拒"),
+          },
+          { key: "覆盖指纹", title: "覆盖指纹" },
+          { key: "广播令", title: "广播令", render: (r) => r.广播令 || "—" },
+          { key: "时刻", title: "券时" },
+        ]}
+        rows={券}
+        empty="尚无覆盖券"
       />
     </div>
   );

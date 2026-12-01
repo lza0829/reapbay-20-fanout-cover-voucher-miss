@@ -8,6 +8,8 @@ export default function 组广播() {
   const [组号, set组号] = useState("ops");
   const [令, set令] = useState("");
   const [成员, set成员] = useState("pA");
+  const [券号, set券号] = useState("");
+  const [名单成员, set名单成员] = useState("pD");
   const [证据形态, set证据形态] = useState("回执链");
   const [数据, set数据] = useState(null);
   const [核, set核] = useState(null);
@@ -44,6 +46,15 @@ export default function 组广播() {
       () => 递("/fanout/broadcast", { 组号, 信号名: "SIGTERM", 证据形态 }),
       "已广播并宣称成功"
     );
+  const 再投 = () =>
+    跑(
+      () => 递("/fanout/broadcast", { 组号, 信号名: "SIGTERM", 证据形态, 券号: 券号 || null }),
+      "再投完成：旧券消化、新券另领"
+    );
+  const 入组 = () =>
+    跑(() => 递("/组广播/入组", { 进程号: 名单成员, 组号 }), `已改名单：${名单成员} 入 ${组号}`);
+  const 退组 = () =>
+    跑(() => 递("/组广播/退组", { 进程号: 名单成员 }), `已改名单：${名单成员} 退组`);
   const 中途 = () =>
     跑(
       () => 递("/fanout/demo/leave_midway", { 组号, 证据形态, 被踢成员: "pB" }),
@@ -81,7 +92,7 @@ export default function 组广播() {
       <h1 className="题">组广播</h1>
       <p className="述">
         组成功灯只认证据：广播宣称成功时，广播瞬间名册上每个成员都必须有可核投递证据（回执链节点或位图置位）。
-        齐集比 = 已回执成员 / 广播瞬间名册人数；勾选框不算已投。
+        齐集比 = 已回执成员 / 广播瞬间名册人数；勾选框不算已投。广播成功同票落覆盖券；同组再投或改成员名单先消化券，无券亮「扇出覆盖空」。
       </p>
       {err && <pre className="码">{err}</pre>}
       {消息 && <pre className="码">{消息}</pre>}
@@ -102,6 +113,19 @@ export default function 组广播() {
         </select>
         <button className="主钮" onClick={广播}>组广播 SIGTERM</button>
         <button className="次" onClick={中途}>中途退组（踢 pB）</button>
+      </div>
+
+      <h2 className="节题">再投入口（核覆盖券）</h2>
+      <div className="行">
+        <input value={券号} onChange={(e) => set券号(e.target.value)} placeholder="覆盖券号 cov-组号-波次（可空）" />
+        <button className="主钮" onClick={再投}>同组再投</button>
+      </div>
+
+      <h2 className="节题">改成员名单入口（与再投拆开跑）</h2>
+      <div className="行">
+        <input value={名单成员} onChange={(e) => set名单成员(e.target.value)} placeholder="成员进程号" />
+        <button className="次" onClick={入组}>入组（旧券作废另领）</button>
+        <button className="次" onClick={退组}>退组（旧券作废另领）</button>
       </div>
 
       <div className="行">
@@ -128,12 +152,36 @@ export default function 组广播() {
             className: (r) => (r.证据灯 === "亮" ? "通" : "拒"),
             render: (r) => `${r.证据灯}${r.valid ? "" : `（${r.失败形态 || "无效"}）`}`,
           },
+          {
+            key: "广播徽",
+            title: "广播徽",
+            className: (r) => (r.广播徽 ? "通" : "拒"),
+            render: (r) => (r.广播徽 ? "绿" : "灭"),
+          },
+          {
+            key: "券态",
+            title: "券态",
+            className: (r) => (r.券有无 ? "通" : "拒"),
+            render: (r) => r.券态,
+          },
+          {
+            key: "覆盖指纹",
+            title: "覆盖指纹",
+            render: (r) => r.覆盖指纹 || "—",
+          },
         ]}
         rows={三列}
         empty="该组尚无广播"
       />
       {核 && (核.空洞名单 || []).length > 0 && (
         <pre className="码">{`漏投名单：${核.空洞名单.join("、")}`}</pre>
+      )}
+      {核 && (
+        <p className="述">
+          覆盖指纹算法「{核.算法}」：组键｜成员号升序竖线拼接回执哈希 → SHA-256 前六位；
+          当前指纹 {核.覆盖指纹 || "—"}；核对戳 {核.核对戳}。
+          广播徽色值不入料；成员数、券态与指纹以接口回写为准，前端不本地加减、不本地拼接。
+        </p>
       )}
 
       <h2 className="节题">gsig- 波次 · 回执链尾/位图哈希同屏</h2>

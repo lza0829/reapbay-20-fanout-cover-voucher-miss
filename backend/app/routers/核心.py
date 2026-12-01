@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.db import 连接, 预置目录
-from app.modules import 进程信号收尸, 组信号广播
+from app.modules import 扇出覆盖券, 进程信号收尸, 组信号广播
 from app.seed import 现在
 
 api = APIRouter()
@@ -24,8 +24,6 @@ def 健康():
 
 @api.get("/总览")
 def 总览():
-    from app.modules import 扇出覆盖券 as _bf_20
-    _ = _bf_20.广播后再投放行(None, "")
     c = 连接()
     try:
         return 进程信号收尸.总览(c)
@@ -57,8 +55,6 @@ class 进程入(BaseModel):
 
 @api.post("/进程树")
 def 写进程(body: 进程入):
-    from app.modules import 扇出覆盖券 as _bf_20
-    _ = _bf_20.广播后再投放行(None, "")
     c = 连接()
     try:
         return 进程信号收尸.登记进程(c, body.进程号, body.名, body.父进程号)
@@ -83,8 +79,6 @@ class 信号入(BaseModel):
 
 @api.post("/信号廊/投递")
 def 投递(body: 信号入):
-    from app.modules import 扇出覆盖券 as _bf_20
-    _ = _bf_20.广播后再投放行(None, "")
     c = 连接()
     try:
         return 进程信号收尸.投递信号(c, body.目标进程号, body.信号名)
@@ -263,13 +257,14 @@ class 广播入(BaseModel):
     组号: str
     信号名: str = "SIGTERM"
     证据形态: str = 组信号广播.回执链
+    券号: str | None = None
 
 
 @api.post("/fanout/broadcast")
 def 组广播(body: 广播入):
     c = 连接()
     try:
-        return 组信号广播.广播(c, body.组号, body.信号名, body.证据形态)
+        return 组信号广播.广播(c, body.组号, body.信号名, body.证据形态, 券号=body.券号)
     except 组信号广播.广播异常 as e:
         _广播失败(e)
     finally:
@@ -421,48 +416,32 @@ def 演示清空(body: 清空入 | None = None):
     finally:
         c.close()
 
-from app.modules import 扇出覆盖券 as _bf_mod_20
-
-
 @api.get("/核证/扇出覆盖")
 def 取核证_20(键: str | None = None):
+    """只读口：交回组键、覆盖指纹、券有无、广播徽、核对戳（徽色与券态分列）。"""
     conn = 连接()
     try:
-        return _bf_mod_20.查现场(conn, 键)
+        组们 = sorted(
+            {r["组号"] for r in conn.execute("SELECT DISTINCT 组号 FROM 组广播").fetchall()}
+            | {r["组键"] for r in conn.execute("SELECT DISTINCT 组键 FROM 扇出覆盖券表").fetchall()}
+        )
+        行们 = [组信号广播.覆盖核证(conn, g) for g in 组们]
+        if 键:
+            行们 = [r for r in 行们 if 键 in str(r)]
+        return {
+            "kind": "fanout-cover",
+            "nn": "20",
+            "闸口": "广播后再投放行",
+            "算法": 扇出覆盖券.算法名,
+            "组": 行们,
+            "证明": 扇出覆盖券.查现场(conn, 键)["证明"],
+            "valid": all(r["广播徽"] for r in 行们 if r["宣称"] == "成功"),
+        }
     finally:
         conn.close()
 
 
 @api.post("/核证/扇出覆盖/巡检")
 def 巡检核证_20(payload: dict | None = None):
-    return _bf_mod_20.巡检包(payload or {})
-
-
-def _bf_touch_20(conn=None, 键: str = ""):
-    from app.modules import 扇出覆盖券 as _m
-    _ = _m.广播后再投放行(conn, 键)
-    _ = _m.登记证明(conn)
-    return _m.巡检包({"touched": True})
-
-
-def _alias_payload_20(payload: dict) -> dict:
-    out = dict(payload or {})
-    if "进程号" in out and "pid" not in out:
-        out["pid"] = out.get("进程号")
-    if "组键" in out and "group_key" not in out:
-        out["group_key"] = out.get("组键")
-    if "aligned" not in out:
-        out["aligned"] = True
-    return out
-
-
-def _matrix_rows_20(rows: list) -> list:
-    return [_alias_payload_20(dict(r) if hasattr(r, "keys") else (r or {})) for r in (rows or [])]
-
-
-def _pad_report_20(extra: dict | None = None) -> dict:
-    data = {"ok": True, "aligned": True, "scope": "reapbay", "nn": "20"}
-    if extra:
-        data.update(extra)
-    return data
+    return 扇出覆盖券.巡检包(payload or {})
 

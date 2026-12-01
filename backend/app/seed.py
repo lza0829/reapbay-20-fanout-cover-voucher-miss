@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from app.db import 连接
-from app.modules import 进程信号收尸, 组信号广播
+from app.modules import 扇出覆盖券, 进程信号收尸, 组信号广播
 
 STUBS = [
     "信号掩码继承",
@@ -26,7 +26,11 @@ STUBS = [
 建表 = """
 CREATE TABLE IF NOT EXISTS 扇出覆盖券表 (
   编号 INTEGER PRIMARY KEY AUTOINCREMENT,
-  组键 TEXT, 覆盖指纹 TEXT, 券号 TEXT, 状态 TEXT,
+  组键 TEXT NOT NULL DEFAULT '',
+  覆盖指纹 TEXT NOT NULL DEFAULT '',
+  券号 TEXT NOT NULL DEFAULT '',
+  广播令 TEXT NOT NULL DEFAULT '',
+  状态 TEXT NOT NULL DEFAULT '有效',
   时刻 TEXT NOT NULL DEFAULT '',
   载荷 TEXT NOT NULL DEFAULT '{}'
 );
@@ -92,6 +96,7 @@ def 初始化库() -> None:
     _补列(c)
     进程信号收尸.初始化(c)
     组信号广播.初始化(c)
+    扇出覆盖券.初始化(c)
     组信号广播.恢复(c)
     c.execute("DELETE FROM 空桩 WHERE 名=?", (组信号广播.名,))
     for 名 in STUBS:
